@@ -93,21 +93,22 @@ t_s = linspace(0,numberOfPeriods*period_s,...
 
 % Call integrator
 Sopt.eliminatePresumedStickingContacts = true;
+Sopt.verbosity = 3;
 [Q,U,LAM] = sim_contact3D(t_s,q0,u0,ROM,Sopt,fex);
 
 %% Simulate treating contact via penalty regularization
 
 % Set parameters of time step integration scheme.
-% The asymptotic spectral radius is set = 0 here, leading to the most
+% The asymptotic spectral radius is set = 0.01 here, leading to the most
 % severe numerical dissipation. This is needed for the high penalty
 % coefficient!
-Sopt.scheme = struct('name','generalizedAlpha','rhoinfty',0,...
-    'verbosity',3);
+Sopt.scheme = struct('name','generalizedAlpha','rhoinfty',0.01);
 
 % Study the effect of the penalty stiffness, considering two different
 % values
 penaltyStiffness_N_mm = [2e2 2e4];
-Uregular = cell(length(penaltyStiffness_N_mm),1);
+Qregular = cell(length(penaltyStiffness_N_mm),1);
+Uregular = Qregular;
 for ii=1:length(Uregular)
 
     % Set penalty stiffnes in each contact element
@@ -116,11 +117,20 @@ for ii=1:length(Uregular)
     end
     
     % Call integrator for regularized contact
-    [~,Uregular{ii}] = sim_regularNL(t_s,q0,u0,ROM,Sopt,fex);
+    [Qregular{ii},Uregular{ii}] = sim_regularNL(t_s,q0,u0,ROM,Sopt,fex);
 
 end
 
 %% Illustrate results
+figure; hold on;
+plot(Om_rad_s*t_s/(2*pi),ROM.Tresp*Q,'k-');
+plot(Om_rad_s*t_s/(2*pi),ROM.Tresp*Qregular{1},'b');
+plot(Om_rad_s*t_s/(2*pi),ROM.Tresp*Qregular{2},'g--');
+legend('reference','penalty, soft','penalty, stiff','LOCATION','nw');
+xlabel('excitation period');
+ylabel('response displacement in mm');
+set(gca,'Xlim',[3.5 4.5]);
+
 figure; hold on;
 plot(Om_rad_s*t_s/(2*pi),ROM.Tresp*U,'k-');
 plot(Om_rad_s*t_s/(2*pi),ROM.Tresp*Uregular{1},'b');
@@ -128,4 +138,4 @@ plot(Om_rad_s*t_s/(2*pi),ROM.Tresp*Uregular{2},'g--');
 legend('reference','penalty, soft','penalty, stiff');
 xlabel('excitation period');
 ylabel('response velocity in mm/s');
-set(gca,'Xlim',[2 5]);
+set(gca,'Xlim',[3.5 4.5]);
