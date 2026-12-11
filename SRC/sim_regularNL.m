@@ -772,11 +772,18 @@ for inl=1:length(NL)
     % Determine nonlinear force and its derivatives depending on type
     switch lower(NL{inl}.type)
         case 'unilateralspring'
+            if isfield(NL{inl},'gap')
+                gap = NL{inl}.gap;
+            elseif isfield(NL{inl},'imposedGap')
+                gap = NL{inl}.imposedGap;
+            else
+                error('Gap must be provided.');
+            end
             fnl = NL{inl}.stiffness*...
-                (qnl+NL{inl}.gap).*...
-                double(qnl+NL{inl}.gap<=0);
+                (qnl+gap).*...
+                double(qnl+gap<=0);
             dfnldqnl = NL{inl}.stiffness*...
-                double(qnl+NL{inl}.gap<=0);
+                double(qnl+gap<=0);
         case 'quadraticdamper'
             fnl = NL{inl}.damping*qnl.^2.*unl;
             dfnldqnl = NL{inl}.damping*2*qnl.*unl;

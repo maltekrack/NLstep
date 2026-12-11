@@ -78,9 +78,10 @@
 % More specifically, this projective equation system is to be satisfied for
 % the closed contacts. Together with the linear relation between gamma and
 % lambda, one obtains an implicit equation system for lambda. This is
-% iteratively solved using projected Jacobi over-relaxation. Notation and
-% algorithmic treatment of the contact follow closely [2], including the
-% selection of the important parameter epsAL.
+% iteratively solved using either a projected Jacobi (default) or a 
+% non-smooth Newton method. Notation and algorithmic treatment of the 
+% contact follow closely [2], including the selection of the important 
+% parameter epsAL.
 % 
 % SETTING THE (CONTACT) PARAMETERS
 % By requiring that the input model is of massless-boundary type within
@@ -97,9 +98,9 @@
 % sorting of the coefficient matrices (there is no resorting or coordinate
 % transform done in this function!).
 % For contact element nl, the contact parameters are specified as fields of
-% MBmodel.nonlinear_elements{nl}, with the names 'type', 'frictionCoefficient', 
-% 'imposedGap', 'imposedGapVelocity', 'preload', and 'area'. The names should be
-% self-explanatory. The field 'type' must be '3D' for this function. 
+% MBmodel.nonlinear_elements{nl}, with the names type, frictionCoefficient, 
+% imposedGap, imposedGapVelocity, preload, and area. The names should be
+% self-explanatory. The field type must be '3D' for this function. 
 % Otherwise, the friction coefficient is the only mandatory field,
 % while the rest is set to zero if not specified, and area=1 is used on
 % default. Imposed gap and imposed gap velocity can have explicit time 
@@ -119,7 +120,7 @@
 % a contact is sticking. But depending on kinematic and kinetic
 % considerations, a set of presumed sticking contacts can be identified.
 % The benefit of eliminating those from the equation system is a smaller 
-% problem dimension for the projected Jacobi over-relaxation. The drawback 
+% problem dimension for the non-smooth equation system. The drawback 
 % is that the iteration matrix must be recomputed every time step where 
 % the set of presumed sticking and/or active contacts changes, and the
 % expression for this matrix involves a Schur complement which may
@@ -166,13 +167,25 @@
 %   MBmodel                 massless boundary model (class CMS_ROM)
 %
 % Optional input variables:
-%   varargin{1} = Sopt      Options structure; only specified options 
-%                           are changed from their default values
+%   varargin{1} = Sopt          Options structure; only specified options 
+%                               are changed from their default values
+%       initialization          specifier interpreting the provided q0 and
+%                               u0; 'shifted' (default) reads q0 as
+%                               q(t(1)), and u0 as u(t(1)-dt), whereas
+%                               'aligned' reads u0 as u(t(1)); the
+%                               'shifted' option seems more natural in view
+%                               of the shifted grid, and makes it easier to
+%                               resume a simulation since the output 'U'
+%                               also corresponds to the shifted grid
 %       eliminatePresumedStickingContacts
 %                               flag whether presumed sticking contacts are
 %                               to be eliminated from the projective
-%                               non-smooth equation system (default is
-%                               false)
+%                               non-smooth projective equation system 
+%                               (default is false)
+%       solver                  algorithm for iteratively solving the
+%                               non-smooth projective equation system; 
+%                               available are projected Jacobi ('jacobi', 
+%                               default), and non-smooth Newton ('newton')
 %       tol                     scalar convergence tolerance; residuum 
 %                               is measured in terms of the L-infinity 
 %                               norm of the difference between the vectors 
@@ -183,8 +196,8 @@
 %       epsALscl                scaling to increase/decrease Augmented 
 %                               Lagrangian parameter from the one 
 %                               recommended in [2]
-%       itermax                 maximum number of projected Jacobi
-%                               over-relaxation iterations per time step
+%       itermax                 maximum number of solver iterations per 
+%                               time step
 %       dataStorageFrequency    set this to n>1 to store data only every n
 %                               time levels
 %       cmdWindowOutputFrequency    ... (as data storage but for command
@@ -195,8 +208,13 @@
 %
 % Output variables:
 %   Q, U, LAM               matrices whose colums are the coordinates,
-%                           velocities, and contact forces at the time
-%                           instants defined in t
+%                           velocities, and contact forces; 
+%                           WHATCH OUT: the columns in Q and LAM 
+%                           correspond to the time instants in 
+%                           vector [t(2:end) t(end)+dt], whereas the 
+%                           columns in U correspond to the time vector 
+%                           [t(2:end) t(end)+dt]-dt/2
+%                           whereas U corre
 %   CSTATE                  matrix containing status of each contact at the
 %                           time instants defined in t
 %                           0: separated; 1: sticking; 2: slipping
@@ -205,7 +223,7 @@
 %       RESIDUUM                residuum norm
 %       IEx                     1: converged; 0: not converged
 %========================================================================
-function [Q,U,LAM,CSTATE,Solinfo] = ...
+function [Q,U,LAM,CSTATE,Solinfo,tout] = ...
     sim_contact3D(t,q0,u0,MBmodel,varargin)
 disp('=================================================================');
 disp('NLstep, Copyright (C) 2025 Malte Krack, Johann Gross');
@@ -218,10 +236,12 @@ disp('=================================================================');
 
 % Set default values
 Sopt = struct( ...
+    'initialization','shifted', ...
     'eliminatePresumedStickingContacts',false, ...
     'tol',1e-6, ...
     'epsALscl',1,...
     'itermax',1e4,...
+    'solver','jacobi',...
     'dataStorageFrequency',1,...
     'cmdWindowOutputFrequency',10,...
     'verbosity',1);
@@ -237,6 +257,15 @@ if nargin>4 && isstruct(varargin{1})
 end
 
 % Check for reasonable values
+if ~any(strcmpi(Sopt.initialization,{'shifted','aligned'}))
+    error(['Unknown initialization specifier ' Sopt.initialization '.' ...
+        ' Allowed are shifted and aligned.']);
+end
+if ~any(strcmpi(Sopt.solver,{'jacobi','newton'}))
+    error(['Unknown algorithm specifier ' Sopt.solver '.' ...
+        ' Allowed are jacobi (for projected Jacobi) and ' ...
+        'newton (for non-smooth Newton).']);
+end
 if numel(Sopt.tol)~=1 || ~isreal(Sopt.tol) || Sopt.tol<=0
     error('Sopt.tol must be positive real scalar.');
 end
@@ -465,24 +494,26 @@ area = kron(area,ones(3,1)); % nb x 1 vector ~ 3D quadrature weights
 % Check for function handle to external forcing (explicit time dependence)
 if nargin>5
     func_fex = varargin{2};
+    % Evaluate external force
+    fex = real(feval(func_fex,t));
     % Test for correct dimension and reasonable output at start/end times
-    fex_S = func_fex(t(1)); fex_E = func_fex(t(end));
-    if size(fex_S,1)~=n || size(fex_S,2)~=1 || ...
-            size(fex_E,1)~=n || size(fex_E,2)~=1
-        error(['Function handle to external forcing must return ' ...
-            'column vector of length ' num2str(n) ' for scalar input.']);
-    elseif any(any(isnan([fex_S fex_E]))) || any(any(isinf([fex_S fex_E])))
+    if size(fex,1)~=n || size(fex,2)~=nt
+        error(['Function handle to external forcing must return an ' ...
+            'array whose first dimension is ' num2str(n) ... 
+            'and whose second dimension matches the input time vector.']);
+    elseif any(any(isnan(fex))) || any(any(isinf(fex)))
         error(['Function handle to external forcing must not return ' ...
             'NaN or INF.']);
     end
 else
-    func_fex = @(t) zeros(n,size(t,2));
+    fex = zeros(n,nt);
 end
 
 %% PREPARE OUTPUT
 
 % Allocate function output variables
 ntout = floor(nt/Sopt.dataStorageFrequency);
+tout = zeros(1,ntout);
 Q = zeros(n,ntout);
 U = zeros(n,ntout);
 LAM = zeros(nb,ntout);
@@ -523,47 +554,80 @@ Kbbdtinv = 1/dt*((Kbb)\eye(size(Kbb,1)));
 % Set tolerance for slip velocity
 tolGamT = Sopt.tol*(norm(Kbbdtinv));
 
-for k=1:nt
-    %% SET POINT OF DEPARTURE FOR CURRENT ONE-STEP PROBLEM
+%% HANDLE INITIAL CONDITIONS
 
-    if k==1
-        % Adopt initial values specified by user.
-        % NOTE: Due to the shifted grid, initial coordinate and velocity
-        % needed for this function actually correspond to different time
-        % levels (coordinate at t=0 vs. velocity at t=-dt/2). This could be
-        % fixed by setting up an equation system, from which the required
-        % quantities are obtained for initial values given at the same
-        % time instant. However, considering that typically we do not
-        % know the precise initial values anyway and are interested in the
-        % steady state, we prefer to simply accept inconsistent initial
-        % values here.
-        % ADDITIONAL NOTE: The qb_km1 here is only relevant for calculating
-        % the boundary velocity. The boundary coordinate is not dependent
-        % on this initial value.
-        qi_k = q0(II);
-        ui_km12 = u0(II);
-        qb_km1 = q0(IB);
-        ub_km12 = u0(IB);
+% Adopt initial values
+% NOTE: For Sopt.initialization = 'aligned', ui_km12 is not used. 
+% ub_km12 is only used for predicting the active set.
+qi_k = q0(II);
+qb_k = q0(IB);
+ui_km12 = u0(II);
+ub_km12 = u0(IB);
 
-        % Use zero initial guess for contact forces
-        lam = zeros(nb,1);
-    else
-        % Adopt values from previous time level
-        qi_k = qi_kp1;
-        qb_km1 = qb_k;
-        ui_km12 = ui_kp12;
-        % ub_km12 = ub_km12; % COMMENTED OUT BECAUSE OF TRIVIAL IDENTITY
-        % Adopt lam from previous time level, too
-        % lam = lam; % COMMENTED OUT BECAUSE OF TRIVIAL IDENTITY
-    end
+% In the case of aligned initial values, interpret u0 as values at
+% time t(1). Compute ui_km12.
+if strcmpi(Sopt.initialization,'aligned')
+    ui_kp12  = dt/2*Mii\( fex(II,1) - Kii*qi_k - Kib*qb_k - ...
+        Dii*u0(II) );
+    ui_km12 = 2*u0(II)-ui_kp12;
+end
 
-    % Evaluate external force
-    fex_k = real(feval(func_fex,t(k)));
+% Compute contact forces consistent with given initial values.
+lam = Kbb*qb_k + Kbi*qi_k - fex(IB,1);
 
-    %% ESTIMATE ACTIVE SET
+% Determine initial contact situation and throw warning if in violation
+% with constraints.
+g_0 = qb_k+gimp(:,1);
+isOpen = g_0(iN) > 0;
+lam_0 = lam+lam0;
+lamT_0 = sqrt(lam_0(iT1).^2 + lam_0(iT2).^2);
+gamT_0 = sqrt( (ub_km12(iT1) + gamimp(iT1,1)).^2 + ...
+    (ub_km12(iT2) + gamimp(iT2,1)).^2 );
+isSticking = lamT_0<mu.*lam_0(iN);% & gamT_0<=tolGamT;
+if any(g_0(iN)<0)
+    warning('Initial penetration detected.');
+end
+if any(lam_0(iN)<0)
+    warning('Tensile total initial normal load detected.');
+end
+if any( isOpen & (lam_0(iN)~=0|lam_0(iT1)~=0|lam_0(iT2)~=0) )
+    warning('Open contact has non-zero initial force.');
+end
+if any( isSticking & gamT_0>tolGamT )
+    warning(['Non-negligible sliding velocity detected for a contact ' ...
+        'with initial tangential force in Coulomb disk.']);
+end
+
+% Store initial values, if applicable
+if Sopt.dataStorageFrequency==1
+    % Time, coordinate, velocity, contact force, contact state
+    tout(istep) = t(1);
+    Q(:,istep) = q0;
+    U(:,istep) = [ub_km12;ui_km12];
+    LAM(:,istep) = lam;
+    CSTATE(~isOpen&~isSticking,istep) = 2;
+    CSTATE(~isOpen&isSticking,istep) = 1;
+    % CSTATE(isOpen,istep) = 0; % covered by allocation
+
+    % Increment storage counter
+    istep = istep+1;
+end
+
+for k=1:nt-1
+    %% EXPLICITLY STEP LINEAR INTERNAL DYNAMICS
+
+    % Solve dynamic force balance for internal velocities at t(k)+dt/2
+    ui_kp12  = MdtPlusinv * ...
+        ( fex(II,k) + MdtMinus*ui_km12 - Kii*qi_k - Kib*qb_k );
+
+    % Integrate inner coordinates to t(k+1)
+    qi_kp1 = qi_k + ui_kp12*dt;
+
+    %% ESTIMATE SETS OF PRESUMED OPEN vs. PRESUMED STICKING vs. 
+    % REMAINING (ACTIVE) CONTACTS
 
     % Predict gap assuming uniform motion
-    gpre = qb_km1 + dt*ub_km12 + gimp(:,k);
+    gpre = qb_k + dt*ub_km12 + gimp(:,k+1);
 
     % Contacts are estimated as open depending on predicted positive gap
     % and previous non-positive normal contact force.
@@ -573,10 +637,11 @@ for k=1:nt
     % The elimination of presumed sticking contacts is switched
     % on by specifying Sopt.eliminatePresumedStickingContacts = true.
     % Only then 'isSticking' may assume true values.
+    gamimpkp12 = (gamimp(:,k) + gamimp(:,k+1))/2;
     if Sopt.eliminatePresumedStickingContacts
         lamTpre = sqrt(lam(iT1).^2 + lam(iT2).^2);
-        gamTpre = sqrt( (ub_km12(iT1) + gamimp(iT1,k)).^2 + ...
-            (ub_km12(iT2) + gamimp(iT2,k)).^2 );
+        gamTpre = sqrt( (ub_km12(iT1) + gamimpkp12(iT1)).^2 + ...
+            (ub_km12(iT2) + gamimpkp12(iT2)).^2 );
         isSticking = lamTpre<mu.*lamNpre & gamTpre<tolGamT;
         isSticking(isOpen) = false;
     else
@@ -595,16 +660,17 @@ for k=1:nt
     lam(ISOPEN) = -lam0(ISOPEN);
 
     % Update global 'c' vector
-    c = Kbbdtinv*(fex_k(IB)-Kbi*qi_k) - qb_km1/dt + gamimp(:,k);
-    %% COMPUTE ACTIVE CONTACT FORCES
+    c = Kbbdtinv*(fex(IB,k+1)-Kbi*qi_kp1) - qb_k/dt + gamimpkp12;
+    %% COMPUTE CONTACT FORCES OF NON-OPEN CONTACTS (sets of active and 
+    % presumed sticking contacts)
     if any(~isOpen)
         if ~any(isSticking)
             % This is the simpler case where the set of presumed sticking
             % contacts is empty
 
-            % Apply projected Jacobi over-relaxation solver
+            % Solve non-smooth projective equation system
             [lamActive,output,isClosed,isSliding] = ...
-                JORproj(Kbbdtinv(ISACTIVE,ISACTIVE),c(ISACTIVE)+...
+                solveProjEqn(Kbbdtinv(ISACTIVE,ISACTIVE),c(ISACTIVE)+...
                 Kbbdtinv(ISACTIVE,ISOPEN)*lam(ISOPEN),...
                 lam(ISACTIVE),mu(isActive),area(ISACTIVE),lam0(ISACTIVE),Sopt);
 
@@ -632,11 +698,11 @@ for k=1:nt
             cred = c(ISACTIVE) - Kbbdtinv(ISACTIVE,ISSTICKING)*smell + ...
                 Kbbdtinv(ISACTIVE,ISOPEN)*lam(ISOPEN);
 
-            % Handle active set
+            % Handle set active contacts
             if any(ISACTIVE)
-                % Apply projected Jacobi over-relaxation solver
+                % Solve non-smooth projective equation system
                 [lamActive,output,isClosed,isSliding,epsAL] = ...
-                    JORproj(Gred,cred,lam(ISACTIVE),...
+                    solveProjEqn(Gred,cred,lam(ISACTIVE),...
                     mu(isActive),area(ISACTIVE),lam0(ISACTIVE),Sopt,epsAL);
             else
                 % All contacts presumed sticking; trivial solution
@@ -674,24 +740,25 @@ for k=1:nt
 
     % Evaluate gap and boundary velocity compatible with computed contact
     % forces
-    gam = Kbbdtinv*lam + c;
-    ub_km12 = gam - gamimp(:,k);
+    gam     = Kbbdtinv*lam + c;
+    ub_kp12 = gam - gamimpkp12;
 
     % Evaluate boundary coordinates at t(k)
-    qb_k = qb_km1 + ub_km12*dt;
+    qb_kp1 = qb_k + ub_kp12*dt;
 
-    % Solve dynamic force balance for internal velocities at t(k)+dt/2
-    ui_kp12  = MdtPlusinv * ...
-        ( fex_k(II) + MdtMinus*ui_km12 - Kii*qi_k - Kib*qb_k );
-
-    % Integrate inner coordinates to t(k+1)
-    qi_kp1 = qi_k + ui_kp12*dt;
-
+    %% ADOPT VALUES FOR NEXT TIME LEVEL
+    qi_k = qi_kp1;
+    qb_k = qb_kp1;
+    ui_km12 = ui_kp12;
+    ub_km12 = ub_kp12;
+    % Adopt lam from previous time level, too
+    % lam = lam; % COMMENTED OUT BECAUSE OF TRIVIAL IDENTITY
     %% OUTPUT
 
     % Store results at given data storage frequency
-    if mod(k,Sopt.dataStorageFrequency) == 0
-        % Coordinate, velocity, contact force and state output
+    if mod(k+1,Sopt.dataStorageFrequency) == 0
+        % Time, coordinate, velocity, contact force and state output
+        tout(istep) = t(k+1);
         Q(:,istep) = [qb_k;qi_k];
         U(:,istep) = [ub_km12;ui_km12];
         LAM(:,istep) = lam;
@@ -752,6 +819,7 @@ for k=1:nt
         % Increment step counter for printing solver statistics
         jstep = jstep+1;
     end
+
 end
 disp('--------------------');
 disp('End of simulation.');
@@ -764,19 +832,19 @@ disp(['Average number of iterations is ', ...
 end
 
 function [lam,output,isClosed,isSliding,epsAL] = ...
-    JORproj(G,c,lam,mu,area,lam0,Sopt,varargin)
+    solveProjEqn(G,c,lam,mu,area,lam0,Sopt,varargin)
 %========================================================================
-% This function implements the projected Jacobi over-relaxation method to
-% iteratively solve the non-smooth equation system
+% This function iteratively solves the non-smooth equation system
 %   lam - projC(lam - epsAL.*(G*lam+c)) = 0,
 % where G is denoted Delassus matrix, projC denotes the projection onto the 
 % set C, and epsAL>0 can be interpreted as Augmented Lagrangian parameter.
-% The options structure Sopt must contain the relative error tolerance tol, 
-% the scaling parameter epsALscl, and the maximum number of iterations 
-% itermax. The residuum is measured in terms of the L-infinity norm of 
-% the difference of lam between the last two iterations, and tol is 
-% the tolerance relative to the L-infinity norm of lam. The scaling
-% parameter increases (epsALscl>1) or decreases (0<epsALscl<1) the
+% The options structure Sopt must contain the relative error tolerance 
+% 'tol', the scaling parameter 'epsALscl', the maximum number of iterations 
+% 'itermax', and the algorithm specifier 'solver' 
+% (either 'jacobi' or 'newton'). The residuum is measured in terms of the 
+% L-infinity norm of the difference of lam between the last two iterations, 
+% and it is the tolerance is relative to the L-infinity norm of lam. The 
+% scaling parameter increases (epsALscl>1) or decreases (0<epsALscl<1) the
 % parameter epsAL with respect to the one recommended in [2].
 %========================================================================
 
@@ -787,11 +855,11 @@ function [lam,output,isClosed,isSliding,epsAL] = ...
 % must be right-multiplied by the diagonal matrix containing the respective
 % areas, so that the new G*lam yields the same value as before. The 
 % problem then is that G is no longer symmetric, which may lead to poor 
-% convergence behavior of the projected Jacobi over-relaxation method. We 
-% fix this by left-multiplying G by the same diagonal matrix, and also the
-% c vector. This is allowed because effectively we change epsAL with this,
-% which is arbitrary except for the requirement that epsAL>0, and this
-% remains satisfied since the areas are strictly positive.
+% convergence behavior of the iterative solution algorithm. We fix this by 
+% left-multiplying G by the same diagonal matrix, and also the c vector. 
+% This is allowed because effectively we change epsAL with this, which is 
+% arbitrary except for the requirement that epsAL>0, and this remains 
+% satisfied since the areas are strictly positive.
 AREA = diag(area);
 lam = AREA\lam;
 lam0 = AREA\lam0;
@@ -810,13 +878,31 @@ else
     else
         epsAL = Sopt.epsALscl./sum(abs(G),2);
     end
+    % Ensure that associated tangential directions have the same augmented
+    % Lagrangian parameter
+    epsAL_t = (epsAL(2:3:end)+epsAL(3:3:end))/2;
+    epsAL(2:3:end) = epsAL_t;
+    epsAL(3:3:end) = epsAL_t;
 end
 
-% Carry out fixed point iterations in accordance with projected Jacobi
-% over-relaxation method
+% Carry out iterations to solve non-smooth projective equation system
 converged = false; iter = 0;
 while (~converged && iter <= Sopt.itermax)
-    lamp = projC( lam -  epsAL.*(G*lam+c), mu, lam0);
+    switch lower(Sopt.solver)
+        case 'newton'
+            % Evaluate projection at current iterate and generalized
+            % derivative
+            [p,dp] = projC_with_derivative( lam -  epsAL.*(G*lam+c), ...
+                mu, lam0);
+            % Take Newton step
+            lamp = lam - ...
+                (eye(length(lam))-dp*(eye(length(lam))-diag(epsAL)*G))\...
+                (lam-p);
+        case 'jacobi'
+            % Carry out a fixed point iteration using the successive update
+            % formulate of the projected Jacobi method
+            lamp = projC(lam -  epsAL.*(G*lam+c), mu, lam0);
+    end
 
     % Check for convergence
     residuum = max(abs( lamp - lam ));
@@ -849,6 +935,7 @@ output.isConverged = converged;
 end
 
 function x = projC(x,mu,lam0)
+% This function carries out the projection.
 % In the case of 3D contact, dry Coulomb friction in the tangential
 % contact plane, and unilateral interaction in the normal contact
 % direction are enforced.
@@ -864,4 +951,47 @@ xT2(isSliding) = muxN_normxT .*xT2(isSliding);
 x(1:3:end) = xN-lam0(1:3:end);
 x(2:3:end) = xT1;
 x(3:3:end) = xT2;
+end
+
+function [p,dp] = projC_with_derivative(x,mu,lam0)
+% This function carries out the projection, equivalent to the function
+% 'projC'. In addition to that function, it also outputs the generalized 
+% derivative of the first output argument 'p' with respect to the first 
+% input argument 'x'.
+iN = 1:3:size(x,1); iT1 = iN+1; iT2 = iN+2;
+isClosed = x(iN)+lam0(iN) > 0;
+xN = ( x(iN) + lam0(iN) ).*double(isClosed);
+xT1 = x(iT1);
+xT2 = x(iT2);
+normxT = sqrt(xT1.^2+xT2.^2);
+isSliding = ( normxT >= mu.*xN )&( isClosed );
+isSticking = ( ~isSliding )&( isClosed );
+muxN_normxT = mu(isSliding).*xN(isSliding)./normxT(isSliding);
+muxN_normxT(isnan(muxN_normxT)) = 0;
+% Initialize output
+p = zeros(size(x)); 
+dp = zeros(length(x)); % dp = spalloc(length(x),length(x),7*length(x)/3);
+% Open/closed contacts
+p(iN) = xN-lam0(iN); 
+dp(iN,iN) = diag(double(isClosed));
+% Sticking contacts
+p(iT1(isSticking)) = xT1(isSticking); 
+dp(iT1(isSticking),iT1(isSticking)) = eye(length(iT1(isSticking)));
+p(iT2(isSticking)) = xT2(isSticking); 
+dp(iT2(isSticking),iT2(isSticking)) = eye(length(iT1(isSticking)));
+% Sliding contacts
+p(iT1(isSliding)) = muxN_normxT .*xT1(isSliding);
+dp(iT1(isSliding),iN(isSliding)) = diag( ...
+    mu(isSliding)./normxT(isSliding).*xT1(isSliding) );
+dp(iT1(isSliding),iT1(isSliding)) = diag( muxN_normxT - ...
+    muxN_normxT./normxT(isSliding).^2.*xT1(isSliding).*xT1(isSliding) );
+dp(iT1(isSliding),iT2(isSliding)) = diag( - ...
+    muxN_normxT./normxT(isSliding).^2.*xT1(isSliding).*xT2(isSliding) );
+p(iT2(isSliding)) = muxN_normxT .*xT2(isSliding);
+dp(iT2(isSliding),iN(isSliding)) = diag( ...
+    mu(isSliding)./normxT(isSliding).*xT2(isSliding) );
+dp(iT2(isSliding),iT1(isSliding)) = diag( - ...
+    muxN_normxT./normxT(isSliding).^2.*xT2(isSliding).*xT1(isSliding) );
+dp(iT2(isSliding),iT2(isSliding)) = diag( muxN_normxT - ...
+    muxN_normxT./normxT(isSliding).^2.*xT2(isSliding).*xT2(isSliding) );
 end
