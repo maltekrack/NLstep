@@ -157,7 +157,7 @@ for inl=1:nc
 end
 % After manual definition, a check is generally advisable
 check_nonlinearities(ROM);
-%% Simulate
+%% Simulate and plot: presumed sticking contacts eliminated vs. not
 
 % Specify simulation duration and time discretization
 period_s = 2*pi/Om;
@@ -182,15 +182,42 @@ Qref = sim_contact3D(t,q0,u0,ROM,[],fex);
 Sopt.eliminatePresumedStickingContacts = true;
 Q = sim_contact3D(t,q0,u0,ROM,Sopt,fex);
 
-%% Illustrate results
+% Extract displacement of response coordinate
+qresp = ROM.Tresp*Q;
+qrespref = ROM.Tresp*Qref;
+
+% Plot
+figure; hold on;
+plot(t*Om/(2*pi),qresp,'g');
+plot(t*Om/(2*pi),qrespref,'k--');
+legend('presumed sticking contacts eliminated','reference');
+xlabel('excitation period');
+ylabel('response displacement in mm');
+
+%% Simulate and plot: projected Jacobi vs. non-smooth Newton solver
+
+% Run simulation with different solvers
+Sopt.solver = 'jacobi';
+[Q,~,~,~,SolinfoJacobi] = sim_contact3D(t,q0,u0,ROM,Sopt,fex);
+Sopt.solver = 'newton';
+[Qref,~,~,~,SolinfoNewton] = sim_contact3D(t,q0,u0,ROM,Sopt,fex);
+
+% Display mean and max number of iterations
+disp(['Iterations projected Jacobi mean ' ...
+    num2str(mean(SolinfoJacobi.NIT)) ...
+    ' max ' num2str(max(SolinfoJacobi.NIT)) '.']);
+disp(['Iterations non-smooth Newton mean ' ...
+    num2str(mean(SolinfoNewton.NIT)) ...
+    ' max ' num2str(max(SolinfoNewton.NIT)) '.']);
 
 % Extract displacement of response coordinate
 qresp = ROM.Tresp*Q;
 qrespref = ROM.Tresp*Qref;
 
+% Plot
 figure; hold on;
 plot(t*Om/(2*pi),qresp,'g');
 plot(t*Om/(2*pi),qrespref,'k--');
-legend('presumed sticking contacts eliminated','reference');
+legend('projected Jacobi','non-smooth Newton');
 xlabel('excitation period');
 ylabel('response displacement in mm');
