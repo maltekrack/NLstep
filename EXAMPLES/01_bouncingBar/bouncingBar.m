@@ -5,12 +5,12 @@
 % parameters, the bar bounces periodically.
 % 
 % A 1D finite element model with equidistant nodes and linear shape 
-% functions is used as point of departure. The MacNeal method is applied, 
-% and the reduced model is integrated in time using a leapfrog 
-% scheme, where the interaction with the rigid ground is treated as 
-% unilateral constraint enforced on displacement level. Similar simulations
-% are shown in [1]. As reference, the exact solution of the spatially  
-% continuus problem from [2] is used.
+% functions is used as point of departure. The MacNeal / modified Craig-
+% Bampton method is applied, and the reduced model is integrated in time 
+% using a leapfrog scheme, where the interaction with the rigid ground is 
+% treated as unilateral constraint enforced on displacement level. Similar 
+% simulations are shown in [1]. As reference, the exact solution of the 
+% spatially continuus problem from [2] is used.
 % 
 % REFERENCES
 % [1] Monjaraz-Tec, C.; Gross, J.; Krack, M.: "A massless boundary 
@@ -52,10 +52,32 @@ rho = 1;    % mass density of bar
 ag = 10;    % imposed acceleration (gravity)
 % NOTE: The initial height is set below along with the exact solution.
 %% Parameters of the simulation
-numberOfPeriods = 10;                   % number of periods to simulate
+numberOfPeriods = 100;                  % number of periods to simulate
 dx = .5e-2;                             % element length
-CourantNumber = 3;                      % Courant number
-dt = CourantNumber*dx/(sqrt(E/rho));    % time step
+
+% Some interesting parameter combinations
+variant = 'MCN_coarse';
+switch variant
+    case 'MCN_coarse'
+        typeOfROM = 'MCN';              % MacNeal's method
+        Nm = 10;                        % number of dynamic modes
+        dt = 5e-3;                      % time step
+    case 'MCN_fine'
+        typeOfROM = 'MCN';              % MacNeal's method
+        Nm = 20;                        % number of dynamic modes
+        dt = 1e-3;                      % time step
+    case 'CBMB_coarse'
+        typeOfROM = 'CBMB';             % modified Craig-Bampton method
+        Nm = 10;                        % number of dynamic modes
+        dt = 5e-3;                      % time step
+    case 'CBMB_fine'
+        typeOfROM = 'CBMB';             % modified Craig-Bampton method
+        Nm = 20;                        % number of dynamic modes
+        dt = 1e-3;                      % time step
+    otherwise
+        errror(['Unknown specifier ' variant '.']);
+end
+
 %% Exact solution of continuous problem [2]
 
 % Account for different naming convention:
@@ -80,6 +102,8 @@ T = 16*tauw; % period length
 numberOfTimeStepsPerPeriod = round(T/dt);
 t = linspace(0,numberOfPeriods*T,...
     numberOfPeriods*numberOfTimeStepsPerPeriod+1);
+t(numberOfTimeStepsPerPeriod*(1:numberOfPeriods)+1) = ...
+    T*(1:numberOfPeriods);
 
 % Set up exact solution, following closely the notation in [2], 
 % Section 3.1-3.2, Eq. (28)-(31).
@@ -130,14 +154,17 @@ add_nonlinear_attachment(barFEmodel,inode,'unilateral','imposedGap',h0);
 barFEmodel.Fex1 = -barFEmodel.M*ones(size(barFEmodel.M,1),1)*ag;
 %% Derive massless-boundary reduced-order model
 
-% Specify number of dynamic modes and extract boundary coordinate:
-Nm = 15;
+% Extract boundary coordinate:
 ib = find_coordinate(barFEmodel,inode);
 
-% Apply MacNeal's component mode synthesis method (leading to a massless
-% boundary)
-typeOfROM = 'MCN';
+% Apply component mode synthesis method (leading to a massless boundary)
 barROM = CMS_ROM(barFEmodel,ib,Nm,typeOfROM);
+
+% Determine highest modal frequency and normalized time step
+II = (barROM.nb+1):barROM.n;
+ommax = sqrt(eigs(barROM.K(II,II),barROM.M(II,II),1,'lm'));
+disp(['Normalized time step ommax*dt = ' num2str(ommax*dt) '.']);
+
 %% Numerical simulation
 
 % Specify homogeneous initial conditions
@@ -156,20 +183,21 @@ funcExc = @(t) barROM.Fex1;
 qb = Q(1,:) + h0;
 %% Illustrate results
 
-% FULL SIMULATED TIME SPAN
+% INITIAL PERIODS
 figure; hold on;
 plot(t/T,qbref/h0,'k-');
 plot(t/T,qb/h0,'g--');
 legend('reference',typeOfROM);
 xlabel('number of periods');
 ylabel('qb/q0');
-set(gca,'XLim',[0,numberOfPeriods],'YLim',[-.1,1.19])
+set(gca,'XLim',[0,4],'YLim',[-.1,1.19]);
 
-% INITIAL TWO PERIODS
+% LAST PERIODS
 figure; hold on;
 plot(t/T,qbref/h0,'k-');
 plot(t/T,qb/h0,'g--');
 legend('reference',typeOfROM);
 xlabel('number of periods');
 ylabel('qb/q0');
-set(gca,'XLim',[0,2],'YLim',[-.1,1.19]);
+% set(gca,'XLim',[0 numberOfPeriods],'YLim',[-.1,1.19]); % FULL TIME SPAN
+set(gca,'XLim',numberOfPeriods+[-4 0],'YLim',[-.1,1.19]);
